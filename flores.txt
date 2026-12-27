@@ -1,0 +1,819 @@
+# -*- coding: utf-8 -*-
+"""
+Uma carta, um buquê, um passarinho e um campo de flores no terminal.
+
+No Windows: dê dois cliques neste arquivo (precisa só do Python instalado).
+Ele instala o numpy se faltar, abre em tela cheia e começa sozinho.
+Sair: Esc ou Ctrl+C
+"""
+import math
+import os
+import shutil
+import subprocess
+import sys
+import time
+from functools import lru_cache
+
+try:
+    import numpy as np
+except ImportError:                     # primeira vez neste computador
+    print("Preparando a surpresa, só um instante...")
+    subprocess.call([sys.executable, "-m", "pip", "install", "--quiet", "numpy"])
+    try:
+        import numpy as np
+    except ImportError:
+        input("Não consegui instalar o numpy. Veja se o PC tem internet e tente de novo.\nEnter para fechar.")
+        sys.exit(1)
+
+# ---------------- mude aqui ----------------
+LINHAS = ["EU TE AMO", "ESTER"]   # uma ou duas linhas funcionam melhor
+VELOCIDADE = 1.0
+FPS = 20
+# -------------------------------------------
+
+# Momentos da animação, em segundos
+T_LACRE, T_CARTA, T_FLORES, T_BUQUE = 1.3, 1.7, 2.4, 3.6
+T_PASSARO, T_BICADA, T_LEVA, T_SOLTA = 7.0, 9.0, 9.6, 10.9
+T_CAMPO, T_NOME, T_LETRA = 12.0, 14.2, 0.5
+
+# Cada # vira uma rosa
+FONTE = {
+    "A": ".#. #.# ### #.# #.#", "B": "##. #.# ##. #.# ##.", "C": ".## #.. #.. #.. .##",
+    "D": "##. #.# #.# #.# ##.", "E": "### #.. ##. #.. ###", "F": "### #.. ##. #.. #..",
+    "G": ".## #.. #.# #.# .##", "H": "#.# #.# ### #.# #.#", "I": "# # # # #",
+    "J": "..# ..# ..# #.# .#.", "K": "#.# #.# ##. #.# #.#", "L": "#.. #.. #.. #.. ###",
+    "M": "#...# ##.## #.#.# #...# #...#", "N": "#..# ##.# #.## #..# #..#",
+    "O": ".##. #..# #..# #..# .##.", "P": "##. #.# ##. #.. #..", "Q": ".#. #.# #.# .#. ..#",
+    "R": "##. #.# ##. #.# #.#", "S": "### #.. ### ..# ###", "T": "### .#. .#. .#. .#.",
+    "U": "#.# #.# #.# #.# ###", "V": "#.# #.# #.# #.# .#.", "W": "#...# #...# #.#.# ##.## #...#",
+    "X": "#.# #.# .#. #.# #.#", "Y": "#.# #.# .#. .#. .#.", "Z": "### ..# .#. #.. ###",
+    " ": ". . . . .",
+}
+
+
+def suave(x):
+    x = np.clip(x, 0.0, 1.0)
+    return x * x * (3 - 2 * x)
+
+
+def cor(r, g, b):
+    return np.array([r, g, b], np.float32) / 255
+
+
+# ================= flores =================
+def reduz(rgb, a, n, k=3):
+    """Desenha 3x maior e reduz: é o que deixa a borda lisa."""
+    p = (rgb * a[..., None]).reshape(n, k, n, k, 3).mean((1, 3))
+    a = a.reshape(n, k, n, k).mean((1, 3))
+    return np.dstack([p / np.maximum(a, 1e-4)[..., None], a]).astype(np.float32)
+
+
+def malha(n, k=3):
+    e = (np.arange(n * k, dtype=np.float32) + 0.5) / (n * k) * 2.1 - 1.05
+    return np.meshgrid(e, e)
+
+
+def pinta(rgb, a, mascara, c):
+    rgb += (c - rgb) * mascara[..., None]
+    np.maximum(a, mascara, out=a)
+
+
+@lru_cache(4096)
+def rosa(n, passo, giro):
+    """Rosa vista de cima: camadas de pétalas, de fora para dentro."""
+    abre = passo / 16
+    X, Y = malha(n)
+    rgb, a = np.zeros(X.shape + (3,), np.float32), np.zeros(X.shape, np.float32)
+    escuro, meio, claro = cor(112, 4, 56), cor(255, 84, 156), cor(255, 214, 232)
+    camadas = [(.56, .43, 6, 0.), (.45, .40, 5, .5), (.33, .34, 5, .2),
+               (.22, .27, 4, .9), (.12, .20, 3, .3), (.04, .12, 2, 1.)]
+    pequena = n < 30                    # com poucos pontos, menos pétalas e mais contraste
+    if pequena:
+        camadas = [(.50, .52, 5, .3), (.27, .38, 4, .9), (.09, .21, 2, .2)]
+    vao, corte = (.34, .80) if pequena else (.28, .60)
+    ultima = len(camadas) - 1
+    for i, (dist, raio, qtd, desvio) in enumerate(camadas):
+        s = 0.34 + 0.66 * float(suave(abre * 1.6 - 0.12 * (ultima - i)))
+        d, r = dist * s, raio * (0.35 + 0.65 * s)
+        for j in range(qtd):
+            ang = giro + desvio + j * 2 * math.pi / qtd
+            ca, sa = math.cos(ang), math.sin(ang)
+            dx, dy = X - ca * d, Y - sa * d
+            q = np.hypot(dx, dy) / r
+            fora = (dx * ca + dy * sa) / r
+            rgb *= (1 - corte * np.clip(1 + vao - q, 0, vao) / vao * (q > .98))[..., None]
+            m = (q < 1).astype(np.float32)
+            luz = np.clip(.12 + .62 * (fora + 1) / 2, 0, 1)
+            c = escuro + (meio - escuro) * luz[..., None] * 1.25
+            borda = np.exp(-((q - .86) / (.17 if pequena else .10)) ** 2) * np.clip(fora + .35, 0, 1)
+            c = c + (claro - c) * (borda * .85)[..., None]
+            pinta(rgb, a, m, c)
+    rgb *= (1.02 + .22 * (-X - Y) / 1.4)[..., None]
+    return reduz(np.clip(rgb, 0, 1), a, n)
+
+
+@lru_cache(4096)
+def lirio(n, passo, giro, total=40):
+    """Lírio branco: seis pétalas em leque que abrem a partir do botão."""
+    abre = passo / total
+    X, Y = malha(n)
+    rgb, a = np.zeros(X.shape + (3,), np.float32), np.zeros(X.shape, np.float32)
+    branco, sombra, miolo = cor(255, 255, 250), cor(118, 132, 172), cor(170, 206, 112)
+    f = float(suave(abre))
+    comp = .62 + .38 * f
+    for i in (1, 3, 5, 0, 4, 2):        # as de trás primeiro
+        fim = (i - 2) * math.pi / 3 + (.0001 if i == 5 else 0)
+        ang = -math.pi / 2 + fim * f + giro * f
+        ca, sa = math.cos(ang), math.sin(ang)
+        frente = i % 2 == 0
+        larg = (.25 if frente else .19) * (.55 + .45 * f)
+        # a pétala faz uma curva leve para o lado
+        u = (X * ca + Y * sa) / comp
+        v = -X * sa + Y * ca - .07 * f * np.sin(np.clip(u, 0, 1) * math.pi) * (1 if i % 3 else -1)
+        uu = np.clip(u, 0, 1)
+        meia = larg * np.clip(np.sin(math.pi * uu ** .78), 0, 1) ** .95 + .004
+        dentro = (u > 0) & (u < 1)
+        q = np.abs(v) / meia
+        rgb *= (1 - .5 * np.clip((meia + .07 - np.abs(v)) / .07, 0, 1) * dentro * (q > 1))[..., None]
+        m = (dentro & (q < 1)).astype(np.float32)
+        luz = .60 + .34 * np.clip(q, 0, 1) ** 1.5 + (.14 if frente else -.10)
+        luz = luz - .34 * np.exp(-(v / (larg * .13)) ** 2) * (1 - uu)          # nervura
+        luz = luz + .10 * np.cos(v / larg * 16) * (1 - uu) * .6                # estrias
+        luz = luz + .16 * np.clip(v / meia * (1 if ca < 0 else -1), -1, 1)     # luz lateral
+        luz = np.clip(luz - .25 * np.clip(uu - .86, 0, 1) / .14, 0, 1)
+        c = sombra + (branco - sombra) * luz[..., None]
+        c = c + (miolo - c) * (np.clip(1 - uu / .36, 0, 1) * .85)[..., None]
+        pinta(rgb, a, m, c)
+    if abre > .45:                      # estames
+        s = float(suave((abre - .45) / .5))
+        for i in range(6):
+            ang = i * math.pi / 3 + .52 + giro
+            r = (.40 + .05 * (i % 2)) * s
+            ca, sa = math.cos(ang), math.sin(ang)
+            u, v = X * ca + Y * sa, -X * sa + Y * ca
+            pinta(rgb, a, ((u > 0) & (u < r) & (np.abs(v) < .016)).astype(np.float32), cor(206, 226, 150))
+            pinta(rgb, a, (((u - r) / .035) ** 2 + (v / .085) ** 2 < 1).astype(np.float32), cor(214, 104, 26))
+        pinta(rgb, a, (np.hypot(X, Y) < .055 * s).astype(np.float32), cor(150, 196, 84))
+    return reduz(rgb, a, n)
+
+
+@lru_cache(512)
+def folha(n, dir8):
+    X, Y = malha(n)
+    ang = dir8 * math.pi / 8
+    u = (X * math.cos(ang) + Y * math.sin(ang) + 1) / 2
+    v = -X * math.sin(ang) + Y * math.cos(ang)
+    uu = np.clip(u, 0, 1)
+    meia = .42 * np.sin(math.pi * uu ** .8) + .001
+    m = ((u > 0) & (u < 1) & (np.abs(v) < meia)).astype(np.float32)
+    luz = .42 + .4 * (v > 0) - .3 * np.exp(-(v / .05) ** 2) + .12 * np.cos((u * 2 - np.abs(v)) * 18)
+    c = cor(8, 40, 24) + (cor(64, 150, 74) - cor(8, 40, 24)) * np.clip(luz, 0, 1)[..., None]
+    return reduz(c, m, n)
+
+
+# ================= carta, buquê e pássaro =================
+def tela_vazia(alt, larg, k=3):
+    return np.zeros((alt * k, larg * k, 3), np.float32), np.zeros((alt * k, larg * k), np.float32)
+
+
+def reduz2(rgb, a, k=3):
+    h, w = a.shape[0] // k, a.shape[1] // k
+    p = (rgb * a[..., None]).reshape(h, k, w, k, 3).mean((1, 3))
+    a = a.reshape(h, k, w, k).mean((1, 3))
+    return np.dstack([p / np.maximum(a, 1e-4)[..., None], a]).astype(np.float32)
+
+
+@lru_cache(128)
+def carta(w, parte, passo):
+    """A carta em três partes: 'fundo', 'aba' e 'bolso'. passo 0 fechada, 24 aberta."""
+    h = int(w * .64)                    # o corpo ocupa a metade de baixo do desenho
+    rgb, a = tela_vazia(2 * h, w)
+    ys, xs = np.mgrid[0:a.shape[0], 0:a.shape[1]].astype(np.float32)
+    x = np.abs(xs / a.shape[1] * 2 - 1)
+    lado = xs / a.shape[1] * 2 - 1
+    y = ys / (h * 3) - 1
+    papel, sombra, rosa_ = cor(250, 236, 228), cor(176, 136, 158), cor(226, 112, 156)
+    grao = 1 + .035 * np.sin(xs * 1.9) * np.sin(ys * 2.3)
+    corpo = (y > 0) & (y < 1)
+    if parte == "fundo":
+        c = cor(120, 22, 66) + (cor(255, 190, 150) - cor(120, 22, 66)) * np.clip(1 - np.hypot(x, y - .45) * 1.1, 0, 1)[..., None]
+        pinta(rgb, a, corpo.astype(np.float32), c)
+    elif parte == "bolso":
+        borda = .56 * (1 - x)
+        m = corpo & (y > borda)
+        embaixo = y > .50 + .50 * x
+        luz = np.where(embaixo, .95, .70 + .08 * lado) - .55 * np.exp(-((y - .50 - .50 * x) / .018) ** 2)
+        luz = luz - .5 * np.exp(-((y - borda) / .022) ** 2)
+        c = sombra + (papel - sombra) * (np.clip(luz, 0, 1) * grao)[..., None]
+        fio = np.exp(-((y - .93) / .012) ** 2) * (x < .80)
+        pinta(rgb, a, m.astype(np.float32), c)
+        pinta(rgb, a, (fio * m > .5).astype(np.float32), rosa_)
+    else:
+        s = math.cos(math.pi * passo / 24)
+        yy = y / (s if abs(s) > .02 else .02)
+        ponta = .62 * (1 - x)
+        m = (yy > 0) & (yy < ponta)
+        if s > 0:
+            c = sombra + (papel - sombra) * ((.72 + .28 * s) * grao)[..., None]
+        else:                           # o lado de dentro é cor-de-rosa
+            c = np.broadcast_to(cor(206, 74, 122) * (.75 + .25 * -s), rgb.shape).copy()
+        pinta(rgb, a, m.astype(np.float32), c)
+        pinta(rgb, a, (m & (yy > ponta - .035)).astype(np.float32), papel * (.62 if s > 0 else .95))
+        pinta(rgb, a, (m & (np.abs(yy - ponta + .085) < .012)).astype(np.float32), rosa_)
+    return reduz2(rgb, a)
+
+
+@lru_cache(16)
+def embrulho(n, frente):
+    """Papel lilás do buquê. frente=0: atrás das flores; 1: cone; 2: laço."""
+    rgb, a = tela_vazia(n, n)
+    e = (np.arange(n * 3, dtype=np.float32) + .5) / (n * 3) * 1.6 - .8
+    X, Y = np.meshgrid(e, e)
+    ax = np.abs(X)
+    papel, sombra = cor(214, 190, 238), cor(74, 48, 110)
+    if frente < 2:
+        ang = np.arctan2(X, .44 - Y)
+        dobra = .62 + .20 * np.cos(ang * 17) + .12 * np.cos(ang * 41 + 1)
+    if frente == 0:
+        raio = .93 + .05 * np.abs(np.sin(ang * 5.5 + .4)) + .02 * np.sin(ang * 23)
+        m = (np.hypot(X, (Y - .44)) < raio * (1 - .22 * np.abs(ang))) & (np.abs(ang) < .80) & (Y < .44)
+        luz = dobra * .85
+    elif frente == 1:
+        cone = (Y > .24 - .62 * ax) & (ax < .055 + (.44 - Y) * .92) & (Y < .44)
+        saia = (Y >= .44) & (ax < .055 + (Y - .44) * .62) & (Y < .70 + .025 * np.sin(X * 60))
+        ang2 = np.where(Y < .44, ang * 9, X / (.06 + np.maximum(Y - .44, 0)) * 7)
+        m = cone | saia
+        luz = .70 + .24 * np.cos(ang2) - .10 * (X > 0) + .25 * np.exp(-((Y - .26 + .62 * ax) / .012) ** 2) \
+            - .45 * np.exp(-((Y - .44) / .05) ** 2)
+        luz = luz - .35 * np.exp(-((X - (Y - .20) * -.45) / .010) ** 2) * (Y < .44)
+    else:                               # laço de cetim
+        claro, esc = cor(255, 142, 190), cor(142, 16, 78)
+        for sx in (-1, 1):              # pontas
+            u = (Y - .44) / .27
+            v = (X * sx - .03 - .13 * u) / .042
+            m = (u > 0) & (u < 1 - .12 * np.abs(v)) & (np.abs(v) < 1)
+            pinta(rgb, a, m.astype(np.float32), esc + (claro - esc) * np.clip(.55 + .4 * np.cos(v * 2 + u * 7), 0, 1)[..., None])
+        for sx in (-1, 1):              # alças
+            u = X * sx / .22
+            v = (Y - .425 + .05 * u) / (.012 + .095 * np.sqrt(np.clip(u, 0, 1)))
+            m = (u > 0) & (u < 1 - .22 * v * v) & (np.abs(v) < 1)
+            luz = .52 + .42 * np.cos(v * 2.6 + .5) - .45 * np.exp(-(v / .16) ** 2) * (1 - u)
+            pinta(rgb, a, m.astype(np.float32), esc + (claro - esc) * np.clip(luz, 0, 1)[..., None])
+        q = np.hypot(X / .042, (Y - .435) / .046)
+        pinta(rgb, a, (q < 1).astype(np.float32), esc + (claro - esc) * np.clip(1.05 - q * .7, 0, 1)[..., None])
+        return reduz2(rgb, a)
+    c = sombra + (papel - sombra) * np.clip(luz, 0, 1)[..., None]
+    pinta(rgb, a, m.astype(np.float32), c)
+    return reduz2(rgb, a)
+
+
+@lru_cache(64)
+def passaro(n, passo):
+    """Passarinho azul voando para a esquerda; passo 0 a 11 é a batida da asa."""
+    X, Y = malha(n)
+    rgb, a = np.zeros(X.shape + (3,), np.float32), np.zeros(X.shape, np.float32)
+    azul, escuro, peito = cor(92, 170, 245), cor(22, 62, 140), cor(255, 206, 150)
+
+    def asa(batida, tom):
+        ang = -math.pi / 2 + .55 + batida * 1.15
+        px, py = X - .02, Y - .02
+        u = (px * math.cos(ang) + py * math.sin(ang)) / .88
+        v = -px * math.sin(ang) + py * math.cos(ang)
+        uu = np.clip(u, 0, 1)
+        meia = .27 * np.clip(np.sin(math.pi * uu ** .62), 0, 1) + .002
+        m = (u > 0) & (u < 1) & (np.abs(v) < meia)
+        luz = np.clip(.95 - .75 * uu + .16 * np.cos(v * 60), 0, 1) * tom
+        pinta(rgb, a, m.astype(np.float32), escuro * tom + (azul - escuro) * luz[..., None])
+
+    bate = math.sin(passo / 12 * 2 * math.pi)
+    asa(bate * .9 - .25, .6)
+    u = (X - .30) / .66                 # cauda
+    for k in (-.10, .10):
+        m = (u > 0) & (u < 1) & (np.abs(Y - .10 - k * u * 1.3 - .06 * u) < .05 + .035 * u)
+        pinta(rgb, a, m.astype(np.float32), escuro + (azul - escuro) * (.25 + .2 * (k < 0)))
+    q = ((X - .02) / .46) ** 2 + ((Y - .08) / .235) ** 2
+    luz = np.clip(.95 - .9 * (Y + .15), 0, 1)
+    pinta(rgb, a, (q < 1).astype(np.float32), escuro + (azul - escuro) * luz[..., None])
+    b = ((X + .10) / .34) ** 2 + ((Y - .18) / .15) ** 2
+    pinta(rgb, a, ((b < 1) & (q < 1)).astype(np.float32), peito)
+    m = (X < -.60) & (X > -.86) & (np.abs(Y + .05) < (X + .86) * .30)
+    pinta(rgb, a, m.astype(np.float32), cor(255, 176, 60))
+    h = np.hypot(X + .44, Y + .07) / .235
+    pinta(rgb, a, (h < 1).astype(np.float32), escuro + (azul - escuro) * np.clip(.95 - 1.1 * (Y + .15), 0, 1)[..., None])
+    pinta(rgb, a, ((np.hypot(X + .50, Y - .06) < .11) & (h < 1)).astype(np.float32), peito)
+    pinta(rgb, a, (np.hypot(X + .52, Y + .10) < .055).astype(np.float32), cor(12, 14, 26))
+    pinta(rgb, a, (np.hypot(X + .535, Y + .12) < .022).astype(np.float32), cor(255, 255, 255))
+    asa(bate, 1.0)
+    return reduz(rgb, a, n)
+
+
+# flores do buquê: (tipo, x, y), do fundo para a frente
+BUQUE = [("L", -.18, -.36), ("L", .18, -.36), ("R", 0, -.43), ("R", -.34, -.27), ("R", .34, -.27),
+         ("L", -.37, -.08), ("L", .37, -.08), ("L", 0, -.21), ("R", -.18, -.17), ("R", .18, -.17),
+         ("L", -.19, .04), ("L", .19, .04), ("R", 0, -.01), ("R", 0, .16)]
+
+
+# ================= cena =================
+class Cena:
+    """Um quadro é uma imagem L x A; cada caractere do terminal mostra 2 pontos."""
+
+    def __init__(self, larg, alt):
+        self.L, self.A = larg, alt
+        self.rng = np.random.default_rng(11)
+        self.yy, self.xx = np.mgrid[0:alt, 0:larg].astype(np.float32)
+        self._nome()
+        self._fundo()
+        self._campo()
+        n = max(24, larg * alt // 700)
+        self.voo = self.rng.random((n, 6)).astype(np.float32)
+        self.vaga = self.rng.random((max(8, n // 4), 5)).astype(np.float32)
+
+    def _nome(self):
+        L, A = self.L, self.A
+        partes = {1: [.42], 2: [.19, .26]}.get(len(LINHAS), [.46 / len(LINHAS)] * len(LINHAS))
+        linhas = []
+        for texto, parte in zip(LINHAS, partes):
+            letras = [FONTE.get(c, FONTE[" "]).split() for c in texto.upper()]
+            vao = .75 if len(texto) < 7 else .6
+            un = sum(len(l[0]) for l in letras) + vao * (len(letras) - 1)
+            linhas.append((letras, vao, un, min(L * .93 / un, A * parte / 5)))
+        espaco = A * .035
+        total = sum(5 * l[3] for l in linhas) + espaco * (len(linhas) - 1)
+        y = self.topo = A * .51 - total / 2
+        self.base_nome = y + total
+        self.x0 = min((L - l[2] * l[3]) / 2 for l in linhas)
+        self.x1 = L - self.x0
+        self.rosas, nasce0 = [], T_NOME
+        for letras, vao, un, p in linhas:
+            x = (L - un * p) / 2
+            for letra in letras:
+                for ly, linha in enumerate(letra):
+                    for lx, ch in enumerate(linha):
+                        if ch == "#":
+                            self.rosas.append((x + (lx + .5) * p, y + (ly + .5) * p,
+                                               nasce0 + (lx + ly) * .08 + self.rng.random() * .2,
+                                               int(self.rng.integers(5)) * 1.3, p))
+                x += (len(letra[0]) + vao) * p
+                nasce0 += T_LETRA
+            y += 5 * p + espaco
+            nasce0 += .3
+        self.fim = nasce0 + 1.2
+
+    def _fundo(self):
+        L, A = self.L, self.A
+        d = np.hypot((self.xx - L / 2) / (L * .62), (self.yy - A * .42) / (A * .55))
+        brilho = np.clip(1 - d, 0, 1) ** 1.5
+        self.fundo = cor(5, 4, 8) + brilho[..., None] * cor(46, 18, 40)
+        # capim, lâmina por lâmina, do fundo para a frente
+        r, H = self.rng, A * .15
+        self.chao = H
+        self.capim = np.zeros((A, L, 3), np.float32)
+        self.capim_a = np.zeros((A, L), np.float32)
+        terra = np.clip((self.yy - H) / (A * .12), 0, 1)
+        self.capim[:] = cor(5, 20, 14)
+        self.capim_a[:] = terra
+        qtd = int(L * A / 16)
+        bases = np.sort(H + (A * 1.08 - H) * r.random(qtd))
+        for y in bases:
+            k = (y - H) / (A - H)
+            alt = A * (.025 + .085 * k) * r.uniform(.6, 1.3)
+            x, curva = r.uniform(-3, L + 3), r.uniform(-.6, .6) * alt
+            n = max(3, int(alt * 1.5))
+            s = np.linspace(0, 1, n)
+            px = np.round(x + curva * s * s).astype(int)
+            py = np.round(y - alt * s).astype(int)
+            ok = (px >= 0) & (px < L) & (py >= 0) & (py < A)
+            tom = r.uniform(.45, 1) * (.35 + .5 * k)
+            c = cor(10, 44, 26) + (cor(74, 160, 78) - cor(10, 44, 26)) * (s ** 1.4 * tom)[:, None]
+            self.capim[py[ok], px[ok]] = c[ok]
+            self.capim_a[py[ok], px[ok]] = 1
+        borda = np.clip(1.12 - np.abs(self.xx / L - .5) * 1.1, 0, 1)
+        self.capim *= borda[..., None]
+        self.onda = np.hypot((self.xx - L / 2) / L * 1.6, (self.yy - A) / A)
+
+    def _campo(self):
+        L, A, r = self.L, self.A, self.rng
+        self.lirios = []
+        base = min(L, A * 1.25)
+
+        def fila(y, tam, ini, fim, desl):
+            passo = tam * .86
+            for x in np.arange(ini + desl * passo, fim, passo):
+                self._mais_lirio(x + r.uniform(-.12, .12) * tam, y + r.uniform(-.16, .16) * tam,
+                                 tam * r.uniform(.86, 1.1))
+
+        # atrás do nome: pequenos, crescendo conforme chegam perto
+        y, tam, i = self.chao + base * .035, base * .055, 0
+        while y + tam * .62 < self.topo:
+            fila(y, tam, 0, L + tam, .5 * (i % 2))
+            y, tam, i = y + tam * .74, tam * 1.17, i + 1
+        # dos lados do nome, quando a tela é larga
+        tam = base * .10
+        for y in np.arange(self.topo + tam * .3, self.base_nome, tam * .8):
+            if self.x0 > tam:
+                fila(y, tam, tam * .3, self.x0 - tam * .55, .2)
+                fila(y, tam, self.x1 + tam * .6, L, .2)
+        # na frente
+        tam, i = base * .125, 0
+        y = self.base_nome + tam * .62
+        while y - tam * .3 < A:
+            fila(y, tam, 0, L + tam, .5 * (i % 2))
+            y, tam, i = y + tam * .74, tam * 1.18, i + 1
+        # o primeiro lírio, onde a semente cai
+        self.heroi = (L / 2, min(self.base_nome + base * .125, A - base * .10), base * .21)
+        hx, hy, ht = self.heroi
+        self.lirios = [l for l in self.lirios if math.hypot(l[0] - hx, l[1] - hy) > (ht + l[2]) * .36]
+        self.lirios.append((hx, hy, int(ht), T_CAMPO - .1, 0.0, 0.0))     # nasce da semente
+        self.lirios.sort(key=lambda l: l[1])
+        # folhas por baixo das rosas
+        self.folhas = []
+        for x, y, nasce, _, p in self.rosas:
+            for _ in range(3):
+                a = r.random() * 6.28
+                self.folhas.append((x + math.cos(a) * p * .5, y + math.sin(a) * p * .5, nasce - .5,
+                                    int(round(a / math.pi * 8)) % 16, p))
+
+    def _mais_lirio(self, x, y, tam):
+        d = math.hypot((x - self.L / 2) / self.L * 1.6, (y - self.A) / self.A)
+        self.lirios.append((x, y, max(3, int(tam)), T_CAMPO + d * 2.2 + self.rng.random() * .5,
+                            int(self.rng.integers(-2, 3)) * .16, self.rng.random() * 6.28))
+
+    # ---------- desenho ----------
+    def cola(self, s, cx, cy, forca=1.0):
+        h, w = s.shape[:2]
+        x, y = int(round(cx - w / 2)), int(round(cy - h / 2))
+        x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + w, self.L), min(y + h, self.A)
+        if x0 >= x1 or y0 >= y1:
+            return
+        s = s[y0 - y:y1 - y, x0 - x:x1 - x]
+        t = self.tela[y0:y1, x0:x1]
+        t += (s[..., :3] - t) * (s[..., 3:] * forca)
+
+    def luz(self, cx, cy, raio, c, forca):
+        r = int(raio * 2.5) + 1
+        x0, x1 = max(0, int(cx) - r), min(self.L, int(cx) + r + 1)
+        y0, y1 = max(0, int(cy) - r), min(self.A, int(cy) + r + 1)
+        if x0 < x1 and y0 < y1:
+            d = ((self.xx[y0:y1, x0:x1] - cx) ** 2 + (self.yy[y0:y1, x0:x1] - cy) ** 2) / raio ** 2
+            self.tela[y0:y1, x0:x1] += np.exp(-d)[..., None] * c * forca
+
+    def caule(self, x, y0, y1, grossura, balanco):
+        ys = np.arange(max(0, int(y0)), min(self.A, int(y1) + 1))
+        if len(ys) == 0:
+            return
+        k = (y1 - ys) / max(1.0, y1 - y0)
+        xs = x + balanco * k * k
+        g = max(1, int(round(grossura)))
+        for i in range(g):
+            px = np.round(xs + i - (g - 1) / 2).astype(int)
+            ok = (px >= 0) & (px < self.L)
+            tom = 1 - .55 * i / g
+            self.tela[ys[ok], px[ok]] = cor(92, 170, 80) * tom
+
+    def quadro(self, t):
+        L, A = self.L, self.A
+        self.tela = self.fundo.copy()
+        # o campo aparece como uma onda que sai da semente
+        if t > T_CAMPO - .3:
+            v = suave((t - T_CAMPO - self.onda * 2) / 1.4) * self.capim_a
+            self.tela += (self.capim - self.tela) * v[..., None]
+        if t > T_CAMPO - .2:
+            for x, y, tam, nasce, giro, fase in self.lirios:
+                i = t - nasce
+                if i <= 0:
+                    continue
+                vento = math.sin(t * 1.1 + fase + x * .03) * tam * .035
+                sobe = float(suave(i / .9))
+                yy = y + tam * .8 * (1 - sobe)
+                self.caule(x, yy, y + tam * .8, tam * .07, vento)
+                n = max(3, int(tam * (.45 + .55 * sobe)))
+                self.cola(lirio(n, int(8 * suave((i - .35) / 1.5)), giro, 8), x + vento, yy, min(1, i * 4))
+        if t > T_NOME - .6:
+            self._rosas(t)
+        if t < T_CAMPO + 1:
+            self._historia(t)
+        self._ar(t, float(suave((t - T_CAMPO) / 2)))
+        if t > self.fim + 1:            # depois ele volta para passear no céu
+            q = (t - self.fim - 1) % 12 / 6
+            if q < 1:
+                self._ave(t, L * (1.15 - 1.3 * q), A * (.075 + .025 * math.sin(q * 9)), .7)
+        return np.clip(self.tela, 0, 1)
+
+    # ---------- a história ----------
+    def poeira(self, s, v, sobe=0):
+        """Faz o desenho se montar (ou sumir) pontinho por pontinho."""
+        if v >= 1:
+            return s
+        h, w = s.shape[:2]
+        ruido = np.random.default_rng(5).random((h, w)) * .8
+        s = s.copy()
+        s[..., 3] *= ruido + .2 * np.linspace(0, 1, h)[:, None] < v
+        return s
+
+    def _ave(self, t, x, y, escala=1.0):
+        n = max(9, int(min(self.L * .26, self.A * .26) * escala))
+        self.cola(passaro(n, int(t * 30) % 12), x, y)
+        return x - n * .40, y - n * .02    # ponta do bico
+
+    def _historia(self, t):
+        L, A = self.L, self.A
+        cx = L / 2
+        some = 1 - float(suave((t - T_FLORES - 1.5) / 1.3))
+        w = int(min(L * .66, A * .72))
+        h = int(w * .64)
+        cy = A * .52 + math.sin(t * 1.5) * A * .006 + (1 - some) * A * .10
+        abre = int(24 * suave((t - T_CARTA) / .8))
+        chega = float(suave(t / 1.0))
+        B = min(L * .92, A * .74)
+        bx, by = cx, A * .44 + math.sin(t * 1.2) * A * .004
+        vai = 1 - float(suave((t - T_LEVA - .5) / 1.3))      # o buquê se despede
+        by += (1 - vai) * A * .06
+
+        def parte(nome):                # o corpo da carta fica centrado em cy
+            self.cola(self.poeira(carta(w, nome, abre if nome == "aba" else 0), min(chega, some) * 1.001), cx, cy - h / 2)
+
+        if some > 0:
+            self.luz(cx, cy, w * .42, cor(190, 70, 120), .22 * chega * some)
+            parte("fundo")
+            if abre >= 12:
+                parte("aba")
+                self.luz(cx, cy - h * .2, w * .20, cor(255, 200, 150), .75 * some * float(suave((t - T_CARTA - .4) / .6)))
+        # papel do buquê, atrás
+        monta = float(suave((t - T_BUQUE) / 1.5)) * vai
+        nb = int(B * 1.6)
+        if monta > 0:
+            self.luz(bx, by - B * .1, B * .42, cor(190, 90, 170), .20 * monta)
+            self.cola(self.poeira(embrulho(nb, 0), monta), bx, by)
+            for k in range(34):          # folhagem
+                a_ = k * 2.4
+                q = math.sqrt((k + .5) / 34)
+                self.cola(self.poeira(folha(max(3, int(B * .24)), k * 5 % 16), monta),
+                          bx + math.cos(a_) * q * B * .44, by + (-.15 + math.sin(a_) * q * .33) * B)
+        voando = []
+        for i, (tipo, fx, fy) in enumerate(BUQUE):
+            q = (t - T_FLORES - i * .11) / 1.5
+            if q <= 0 or vai <= 0:
+                continue
+            k = float(suave(q))
+            ox, oy = cx + fx * w * .35, cy - h * .05
+            arco = math.sin(math.pi * min(1, max(0, q)))
+            x = ox + (bx + fx * B - ox) * k + arco * fx * B * .55
+            y = oy + (by + fy * B - oy) * k - arco * A * .16
+            tam = B * (.31 if tipo == "L" else .21) * (.35 + .65 * k)
+            ab = suave((t - T_FLORES - i * .11 - 1.0) / 1.6)
+            if tipo == "L":
+                s = lirio(max(3, int(tam)), int(10 * ab), ((i * 7) % 5 - 2) * .13, 10)
+            else:
+                s = rosa(max(3, int(tam)), int(16 * ab), (i % 5) * 1.3)
+            if q < 1:
+                voando.append((s, x, y))
+            else:
+                if tipo == "R" and i == 2 and T_BICADA - .1 < t < T_LEVA:
+                    x += math.sin(t * 40) * B * .006
+                self.cola(self.poeira(s, vai), x, y)
+        if some > 0 and t < T_FLORES + .1:
+            parte("bolso")
+        if monta > 0:
+            self.cola(self.poeira(embrulho(nb, 1), monta), bx, by)
+            laco = float(suave((t - T_BUQUE - 1.5) / .8)) * vai
+            if laco > 0:
+                self.cola(self.poeira(embrulho(nb, 2), laco), bx, by)
+        for s, x, y in voando:
+            self.cola(s, x, y)
+        if some > 0 and t >= T_FLORES + .1:      # o bolso cobre quem ainda está saindo
+            parte("bolso")
+        if some > 0:
+            if abre < 12:
+                parte("aba")
+            self._lacre(t, cx, cy - h * .5 + h * .60, w, chega)
+        self._semente(t, bx + .02 * B, by - .43 * B)
+
+    def _lacre(self, t, x, y, w, chega):
+        """O lacre é uma rosa, que se parte em duas."""
+        q = t - T_LACRE
+        n = max(5, int(w * .17))
+        s = rosa(n, 11, .4)
+        if q < 0:
+            self.cola(self.poeira(s, chega * 1.001), x, y)
+        elif q < 1.1:
+            meio = n // 2
+            for lado, pedaco in ((-1, s[:, :meio]), (1, s[:, meio:])):
+                self.cola(pedaco, x + lado * (n * .25 + q * w * .14), y + (q * q * 1.3 - q * .25) * w * .5, 1 - max(0, q - .6) * 2)
+            self.luz(x, y, n * .5, cor(255, 170, 200), max(0, .8 - q * 3))
+
+    def _semente(self, t, fx, fy):
+        """O pássaro chega, tira uma semente da rosa e solta no chão."""
+        if t < T_PASSARO:
+            return
+        L, A = self.L, self.A
+        n = max(9, int(min(L * .26, A * .26)))
+        pouso = (fx + n * .46, fy - n * .02)
+        solta = (L * .5 + n * .40, A * .16)
+        if t < T_BICADA:
+            q = float(suave((t - T_PASSARO) / (T_BICADA - T_PASSARO - .3)))
+            x, y = L * 1.2 + (pouso[0] - L * 1.2) * q, A * .02 + (pouso[1] - A * .02) * q - math.sin(q * math.pi) * A * .04
+        elif t < T_LEVA:                 # bica a flor
+            q = math.sin((t - T_BICADA) / (T_LEVA - T_BICADA) * math.pi * 2)
+            x, y = pouso[0] - max(0, q) * n * .10, pouso[1] + max(0, q) * n * .05
+        elif t < T_SOLTA:
+            q = float(suave((t - T_LEVA) / (T_SOLTA - T_LEVA)))
+            x, y = pouso[0] + (solta[0] - pouso[0]) * q, pouso[1] + (solta[1] - pouso[1]) * q
+        else:
+            q = t - T_SOLTA
+            x, y = solta[0] - q * q * L * .75, solta[1] - q * A * .05
+        bico = (x - n * .40, y - n * .02)
+        if x > -n:
+            self._ave(t, x, y)
+        hx, hy, ht = self.heroi
+        chao = min(A - 2, hy + ht * .8)
+        r = 1.0 + A * .005
+        if T_BICADA + .3 < t < T_SOLTA:
+            sx, sy, f = bico[0], bico[1], 1.3
+        elif T_SOLTA <= t < T_CAMPO:
+            q = (t - T_SOLTA) / (T_CAMPO - T_SOLTA)
+            sx, sy, f = L * .5 + (hx - L * .5) * q, solta[1] + (chao - solta[1]) * q * q, 1.4
+            for k in range(1, 6):        # rastro de luz
+                z = max(0, q - k * .035)
+                self.luz(sx, solta[1] + (chao - solta[1]) * z * z, r * .8, cor(255, 214, 150), .5 - k * .08)
+        elif T_CAMPO <= t < T_CAMPO + 1:
+            q = t - T_CAMPO              # clarão quando toca o chão
+            self.luz(hx, chao, r + q * A * .16, cor(255, 214, 170), 1.1 * (1 - q) ** 2)
+            return
+        else:
+            return
+        self.luz(sx, sy, r * 2.4, cor(255, 190, 110), .45)
+        self.luz(sx, sy, r, cor(255, 236, 190), f)
+
+    def _rosas(self, t):
+        for x, y, nasce, d, p in self.folhas:
+            i = t - nasce
+            if i > 0:
+                self.cola(folha(max(2, int(p * .95 * suave(i / .7))), d), x, y)
+        varre = ((t - self.fim) * .32 % 1.6 - .3) * self.L     # reflexo que passa pelas letras
+        for x, y, nasce, giro, p in self.rosas:
+            i = t - nasce
+            if i <= 0:
+                continue
+            tam = max(3, int(round(p * 1.22)))
+            n = max(2, int(tam * (.35 + .65 * suave(i / .8))))
+            self.cola(rosa(n, int(16 * suave(i / 1.5)), giro), x, y)
+            clarao = math.exp(-((i - .7) / .35) ** 2) * .30
+            if t > self.fim:
+                clarao += .22 * math.exp(-((x - varre) / (self.L * .09)) ** 2)
+            if clarao > .02:
+                self.luz(x, y, p * .5, cor(255, 150, 200), clarao)
+
+    def _ar(self, t, afasta):
+        """Pétalas cor-de-rosa voando e vaga-lumes."""
+        L, A = self.L, self.A
+        for a, b, c, d, e, f in self.voo:
+            vis = min(1.0, max(0.0, (t - T_NOME - 1 - f * 4) / 1.5))
+            if vis <= 0:
+                continue
+            x = (a * L + t * (4 + 7 * c) * L / 200 + math.sin(t * 1.3 + d * 6.3) * L * .03) % (L + 6) - 3
+            y = (b * A + t * (5 + 8 * d) * A / 200) % (A + 6) - 3
+            g = t * (1 + 2 * e) + a * 6
+            w = .6 + (1 + 1.3 * e) * min(L, 220) / 200 * abs(math.cos(g))
+            h = .6 + .9 * e * abs(math.sin(g * .7))
+            c3 = cor(255, 120, 175) + (cor(255, 214, 230) - cor(255, 120, 175)) * f
+            x0, y0 = int(x), int(y)
+            for yy in range(y0 - 1, y0 + 3):
+                for xx in range(x0 - 2, x0 + 4):
+                    if 0 <= xx < L and 0 <= yy < A and ((xx - x) / w) ** 2 + ((yy - y) / h) ** 2 < 1:
+                        self.tela[yy, xx] += (c3 * (.7 + .3 * abs(math.cos(g))) - self.tela[yy, xx]) * .92 * vis
+        for a, b, c, d, e in self.vaga:
+            pisca = max(0.0, math.sin(t * (.8 + d) + e * 6.3)) ** 2
+            x = (a + .04 * math.sin(t * .5 + b * 6)) * L
+            y = (.04 + .5 * b + .03 * math.cos(t * .6 + a * 6)) * A
+            self.luz(x, y, .7 + c * .9, cor(255, 226, 170), pisca * (.25 + .5 * afasta))
+
+
+# ================= terminal =================
+def para_texto(img, antes=None):
+    """Dois pontos por caractere (▀) e só reescreve o que mudou."""
+    q = (img * 255).astype(np.uint8) & 0xFC
+    cima, baixo = q[0::2], q[1::2]
+    par = np.concatenate([cima, baixo], 2)
+    muda = np.ones(par.shape[:2], bool) if antes is None else (par != antes).any(2)
+    s = []
+    for y in np.flatnonzero(muda.any(1)):
+        ult, fx, bx = -2, None, None
+        linha = par[y].tolist()
+        for x in np.flatnonzero(muda[y]).tolist():
+            if x != ult + 1:
+                s.append(f"\x1b[{y + 1};{x + 1}H")
+            ult = x
+            r, g, b, r2, g2, b2 = linha[x]
+            if (r, g, b) != fx:
+                fx = (r, g, b)
+                s.append(f"\x1b[38;2;{r};{g};{b}m")
+            if (r2, g2, b2) != bx:
+                bx = (r2, g2, b2)
+                s.append(f"\x1b[48;2;{r2};{g2};{b2}m")
+            s.append("▀")
+    return "".join(s) + "\x1b[0m", par
+
+
+def abre_janela_propria():
+    """Windows: reabre no console clássico, onde dá para escolher a letra pelo código."""
+    if os.name != "nt" or "--tela" in sys.argv:
+        return False
+    eu = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
+    try:
+        # espera a janela fechar: no .exe e no uv, os arquivos temporários somem junto com este processo
+        subprocess.Popen(["conhost.exe"] + eu + ["--tela"], creationflags=subprocess.CREATE_NEW_CONSOLE).wait()
+        return True
+    except OSError:
+        return False                    # sem conhost: roda na janela atual mesmo
+
+
+def prepara_windows():
+    """Liga as cores e, na janela própria, ajusta a letra e a tela cheia."""
+    import ctypes
+    from ctypes import wintypes as wt
+
+    class Fonte(ctypes.Structure):
+        _fields_ = [("cbSize", wt.ULONG), ("nFont", wt.DWORD), ("dwFontSize", wt._COORD),
+                    ("FontFamily", wt.UINT), ("FontWeight", wt.UINT), ("FaceName", wt.WCHAR * 32)]
+
+    k = ctypes.WinDLL("kernel32")
+    k.GetStdHandle.restype = wt.HANDLE
+    k.GetConsoleMode.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
+    k.SetConsoleMode.argtypes = [wt.HANDLE, wt.DWORD]
+    k.SetCurrentConsoleFontEx.argtypes = [wt.HANDLE, wt.BOOL, ctypes.POINTER(Fonte)]
+    k.GetLargestConsoleWindowSize.argtypes = [wt.HANDLE]
+    k.GetLargestConsoleWindowSize.restype = wt._COORD
+    k.SetConsoleScreenBufferSize.argtypes = [wt.HANDLE, wt._COORD]
+    k.SetConsoleWindowInfo.argtypes = [wt.HANDLE, wt.BOOL, ctypes.POINTER(wt.SMALL_RECT)]
+    k.SetConsoleDisplayMode.argtypes = [wt.HANDLE, wt.DWORD, ctypes.POINTER(wt._COORD)]
+    saida = k.GetStdHandle(wt.DWORD(-11))
+    modo = wt.DWORD()
+    k.GetConsoleMode(saida, ctypes.byref(modo))
+    k.SetConsoleMode(saida, modo.value | 0x0005)        # cores ANSI
+    if "--tela" not in sys.argv:
+        return
+    k.SetConsoleTitleW("Para voc\u00ea")
+    maior = None
+    for alt in (8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 36):   # a menor letra que não pesa
+        f = Fonte(ctypes.sizeof(Fonte), 0, wt._COORD(0, alt), 54, 400, "Consolas")
+        k.SetCurrentConsoleFontEx(saida, False, ctypes.byref(f))
+        maior = k.GetLargestConsoleWindowSize(saida)
+        if 0 < maior.Y <= 80:
+            break
+    k.SetConsoleDisplayMode(saida, 1, ctypes.byref(wt._COORD()))      # tela cheia
+    time.sleep(.4)
+    if maior and maior.X > shutil.get_terminal_size().columns + 4:    # não foi: estica a janela
+        k.SetConsoleScreenBufferSize(saida, maior)
+        k.SetConsoleWindowInfo(saida, True, ctypes.byref(wt.SMALL_RECT(0, 0, maior.X - 1, maior.Y - 1)))
+
+
+def apertou_esc():
+    if os.name != "nt":
+        return False
+    import msvcrt
+    return msvcrt.kbhit() and msvcrt.getwch() == "\x1b"
+
+
+def main():
+    if abre_janela_propria():
+        return
+    if os.name == "nt":
+        try:
+            prepara_windows()
+        except Exception:               # se algo falhar, roda do jeito que estiver
+            os.system("")
+    if not sys.stdout.isatty():
+        sys.exit("Rode dentro de um terminal: python campo_ester_hd.py")
+    sys.stdout.reconfigure(encoding="utf-8")
+    w = sys.stdout.write
+    w("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J")
+    cena = tam = antes = None
+    inicio = time.perf_counter()
+    try:
+        while not apertou_esc():
+            t0 = time.perf_counter()
+            atual = tuple(shutil.get_terminal_size((120, 40)))
+            if atual != tam:             # mudou o zoom ou a janela: remonta
+                tam, antes = atual, None
+                cena = Cena(max(40, atual[0]), max(20, atual[1]) * 2)
+                w("\x1b[0m\x1b[2J")
+                if t0 - inicio < 4:      # ainda no comecinho: recomeça a história
+                    inicio = t0
+            texto, antes = para_texto(cena.quadro((t0 - inicio) * VELOCIDADE), antes)
+            w(texto)
+            sys.stdout.flush()
+            time.sleep(max(0, 1 / FPS - (time.perf_counter() - t0)))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        w("\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l")
+        sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as erro:
+        import traceback
+        traceback.print_exc()
+        input("\nDeu erro: %s. Tire um print desta tela. Enter para fechar." % erro)
